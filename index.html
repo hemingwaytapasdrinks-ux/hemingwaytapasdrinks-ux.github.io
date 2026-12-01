@@ -250,6 +250,7 @@ li + li { margin-top: 1.22rem; }
   padding-inline-start: 1.6rem;
 }
 .allergen-legend li + li { margin-top: .2rem; }
+.wine-format .dish-allergens { font-weight: 400; }
 .price {
   font-family: var(--sans);
   font-style: normal;
@@ -649,7 +650,7 @@ html.sheet-open {
       </div>
     </div>
     <details class="allergen-legend" hidden>
-      <summary>Legenda dei 14 allergeni</summary>
+      <summary>Legenda degli allergeni</summary>
       <ol>
         <li>Cereali contenenti glutine</li>
         <li>Crostacei</li>
@@ -728,11 +729,20 @@ function readMenu(text) {
   const columns = ['Sezione', 'Categoria', 'Nome', 'Descrizione / provenienza', 'Prezzo (€)', 'Disponibile'];
   const indexes = columns.map(column => header?.indexOf(column) ?? -1);
   if (indexes.includes(-1)) throw new Error('Intestazioni mancanti');
+  const allergenIndex = header.indexOf('Allergeni');
+  const allergenNumberIndex = header.indexOf('Numero allergene');
+  const allergenNameIndex = header.indexOf('Nome allergene');
+  const allergenCatalog = allergenNumberIndex >= 0 && allergenNameIndex >= 0 ? new Map() : null;
   const items = new Map();
   const knownSections = new Map(menuTargets.map(target => [
     target.dataset.menuSection.toLocaleLowerCase('it'), target.dataset.menuSection
   ]));
   for (const row of rows) {
+    if (allergenCatalog) {
+      const number = row[allergenNumberIndex];
+      const label = row[allergenNameIndex];
+      if (/^[1-9]\d*$/.test(number ?? '') && label) allergenCatalog.set(Number(number), label);
+    }
     const [section, category, name, description, price, available] = indexes.map(index => row[index] ?? '');
     if (!name && !category && !description && !price && !available) continue;
     if (!section || !name) throw new Error('Riga del menù non valida');
@@ -741,10 +751,11 @@ function readMenu(text) {
     knownSections.set(key, sectionName);
     if (!items.has(sectionName)) items.set(sectionName, []);
     if (!['no', 'false', '0'].includes(available.toLowerCase())) {
-      items.get(sectionName).push({category, name, description, price});
+      const allergens = allergenIndex === -1 ? undefined : (row[allergenIndex] ?? '');
+      items.get(sectionName).push({category, name, description, price, allergens});
     }
   }
-  return items;
+  return {items, allergenCatalog};
 }
 
 const priceFormat = new Intl.NumberFormat('it-IT', {minimumFractionDigits: 0, maximumFractionDigits: 2});
@@ -760,8 +771,9 @@ const drinksPriceFormat = new Intl.NumberFormat('it-IT', {minimumFractionDigits:
 
 function makeList(items, format = priceFormat) {
   const list = element('ul');
-  for (const {name, description, price} of items) {
+  for (const {name, description, price, allergens} of items) {
     const item = element('li');
+    if (allergens !== undefined) item.dataset.allergens = allergens;
     const line = element('div', '', 'item');
     line.append(element('span', name));
     if (price) {
@@ -795,7 +807,7 @@ function makeWineGroups(items) {
 async function updateMenu() {
   const response = await fetch(menuSource, {cache: 'no-store', credentials: 'omit'});
   if (!response.ok) throw new Error('CSV non disponibile');
-  const menu = readMenu(await response.text());
+  const {items: menu, allergenCatalog} = readMenu(await response.text());
   const existingNames = new Set(menuTargets.map(target => target.dataset.menuSection));
   for (const [name, items] of menu) {
     if (existingNames.has(name) || !items.length) continue;
@@ -816,6 +828,14 @@ async function updateMenu() {
   for (const {target, old, fresh} of updates) {
     old.forEach(node => node.remove());
     target.append(...fresh);
+  }
+  if (allergenCatalog) {
+    const entries = [...allergenCatalog].sort(([a], [b]) => a - b).map(([number, name]) => {
+      const entry = element('li', name);
+      entry.value = number;
+      return entry;
+    });
+    allergenLegend.querySelector('ol').replaceChildren(...entries);
   }
   refreshMenuPresentation();
   document.documentElement.dataset.menuSource = 'google-sheets';
@@ -1752,18 +1772,30 @@ const dishAllergens = new Map([
 const allergenLegend = document.querySelector('.allergen-legend');
 
 function addDishAllergens() {
-  for (const dish of pages.querySelectorAll('.food-page > ul > li')) {
-    let name = dish.querySelector('.item > span:first-child').textContent.trim().toLocaleLowerCase('it');
-    if (name === 'focaccina croccante' && dish.closest('[data-menu-section]').dataset.menuSection === 'Le cinque portate') {
-      name = 'focaccina';
+  for (const dish of pages.querySelectorAll('.food-page > ul > li, li[data-allergens]')) {
+    const section = dish.closest('[data-menu-section]');
+    const isFood = section.classList.contains('food-page');
+    const codes = dish.dataset.allergens?.trim();
+    let text = codes ? (codes.includes(',') ? 'Allergeni ' : 'Allergene ') + codes : '';
+    if (codes === undefined && isFood) {
+      let name = dish.querySelector('.item > span:first-child').textContent.trim().toLocaleLowerCase('it');
+      if (name === 'focaccina croccante' && section.dataset.menuSection === 'Le cinque portate') name = 'focaccina';
+      text = dishAllergens.get(name) ?? '';
     }
+    if (!text && isFood) text = 'Per gli allergeni, chiedi al personale.';
+    if (!text) continue;
     let label = dish.querySelector('.dish-allergens');
     if (!label) {
       label = element('p', '', 'dish-allergens');
       dish.append(label);
     }
-    label.textContent = dishAllergens.get(name) ?? 'Per gli allergeni, chiedi al personale.';
+    label.textContent = text;
   }
+}
+
+function shouldShowAllergenLegend(target) {
+  return Boolean(allergenLegend.querySelector('ol li') &&
+    (target?.classList.contains('food-page') || target?.querySelector('.dish-allergens')));
 }
 
 function pageLabel(name) {
@@ -1776,7 +1808,7 @@ function pageLabel(name) {
 
 function selectPage(target, resetScroll = false) {
   activePage = target;
-  allergenLegend.hidden = !target?.classList.contains('food-page');
+  allergenLegend.hidden = !shouldShowAllergenLegend(target);
   for (const [page, button] of pageButtons) {
     const selected = page === target;
     page.hidden = !selected;
