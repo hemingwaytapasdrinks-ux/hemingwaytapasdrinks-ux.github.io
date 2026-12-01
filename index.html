@@ -842,23 +842,21 @@ async function updateMenu() {
 }
 
 const settingsSource = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTzgtk8xkzSNn3PHu5Hj6hlgEFUfYNyBIaY49bJGjBj3L5ehG6dfNfOe_jNko5KNFSVJRhAM7LnDvfL/pub?gid=1147829299&single=true&output=csv';
+const sectionTitleKeys = new Map([
+  ['tapas salate', 'titolo_tapas_salate'],
+  ['tapas dolci', 'titolo_tapas_dolci'],
+  ['le cinque portate', 'titolo_degustazione'],
+  ['vini al calice', 'titolo_vini_al_calice'],
+  ['vini in bottiglia', 'titolo_vini_in_bottiglia']
+]);
+let menuSettings = new Map();
+
 function applySettings(text) {
   const [header, ...rows] = parseCsv(text);
   if (header?.join(',') !== 'Chiave,Valore') throw new Error('Intestazioni impostazioni non valide');
   const settings = new Map(rows);
-  const sectionTitles = [
-    ['titolo_tapas_salate', 'Tapas salate'],
-    ['titolo_tapas_dolci', 'Tapas dolci'],
-    ['titolo_degustazione', 'Le cinque portate'],
-    ['titolo_vini_al_calice', 'Vini al calice'],
-    ['titolo_vini_in_bottiglia', 'Vini in bottiglia']
-  ];
-  for (const [key, section] of sectionTitles) {
-    const title = settings.get(key);
-    if (!title) continue;
-    const target = menuTargets.find(element => element.dataset.menuSection === section);
-    target.querySelector('h2').textContent = title;
-  }
+  menuSettings = settings;
+  for (const [page, button] of pageButtons) updateSectionTitle(page, button);
   const name = settings.get('nome_ristorante');
   if (name) {
     document.title = name + ' — Menu a pagine';
@@ -1799,11 +1797,20 @@ function shouldShowAllergenLegend(target) {
 }
 
 function pageLabel(name) {
-  if (name === 'Le cinque portate') return 'Degustazione';
+  const section = name.trim().toLocaleLowerCase('it');
+  const key = sectionTitleKeys.get(section) ?? 'titolo_sezione:' + section;
+  const title = menuSettings.get(key);
+  if (title) return title;
   if (['BEVANDE', 'BIRRE', 'COCKTAIL', 'DISTILLATI'].includes(name)) {
     return name[0] + name.slice(1).toLocaleLowerCase('it');
   }
   return name;
+}
+
+function updateSectionTitle(page, button) {
+  const title = pageLabel(page.dataset.menuSection);
+  page.querySelector('h2').textContent = title;
+  button.textContent = title;
 }
 
 function selectPage(target, resetScroll = false) {
@@ -1838,15 +1845,15 @@ function refreshMenuPresentation() {
   for (const target of menuTargets) {
     let button = pageButtons.get(target);
     if (!button) {
-      const name = target.dataset.menuSection;
       target.id ||= 'menu-page-' + (pageButtons.size + 1);
-      button = element('button', pageLabel(name));
+      button = element('button');
       button.type = 'button';
       button.setAttribute('aria-controls', target.id);
       button.addEventListener('click', () => selectPage(target, true));
       strip.append(button);
       pageButtons.set(target, button);
     }
+    updateSectionTitle(target, button);
     button.hidden = !target.querySelector('li');
     if (!button.hidden) availablePages.push(target);
   }
